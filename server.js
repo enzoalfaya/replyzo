@@ -364,7 +364,21 @@ app.post("/api/accounts", requireDash, async (req, res) => {
       ig_user_id: ig.id || "",
       ig_username: ig.username || "",
     });
-    res.json({ ok: Boolean(id), account: getAccount(id) });
+    // Subscreve logo a Pagina aos webhooks (feed) — assim o Facebook desta
+    // conta comeca a funcionar sem mais nenhum passo manual.
+    let webhook = "não subscrita";
+    try {
+      const sub = await fetch(`https://graph.facebook.com/v21.0/${d.id}/subscribed_apps`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ subscribed_fields: "feed", access_token: page_token }),
+      });
+      const sd = await sub.json().catch(() => ({}));
+      webhook = sd.success ? "subscrita" : sd.error?.message || "falhou";
+    } catch (e) {
+      webhook = e.message;
+    }
+    res.json({ ok: Boolean(id), account: getAccount(id), webhook });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
