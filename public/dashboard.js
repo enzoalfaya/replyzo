@@ -182,8 +182,12 @@ async function onMainClick(e) {
     msg.textContent = "A confirmar na Meta…";
     const r = await api("/api/accounts", { method: "POST", body: { page_token: token } });
     addC.disabled = false;
-    if (r && r.ok) { campo.value = ""; msg.textContent = ""; await load(); }
-    else msg.textContent = (r && r.error) || "Token inválido.";
+    if (r && r.ok) {
+      campo.value = "";
+      const n = (r.accounts || []).length;
+      msg.textContent = n > 1 ? `${n} contas ligadas.` : "";
+      await load();
+    } else msg.textContent = (r && r.error) || "Token inválido.";
     return;
   }
 
@@ -556,8 +560,8 @@ function contasHtml() {
     <div style="padding:16px 18px;border-top:1px solid var(--line)">
       <div class="field" style="margin-bottom:8px">
         <label for="nova-conta">Adicionar outra conta</label>
-        <input type="text" id="nova-conta" placeholder="Cola aqui o token da Página (Page Access Token)" autocomplete="off" />
-        <div class="hint">Vamos à Meta buscar o nome da Página e o Instagram ligado — não precisas de mais nada.</div>
+        <input type="text" id="nova-conta" placeholder="Cola aqui um token da Meta (da Página, do teu utilizador ou do Usuário do Sistema)" autocomplete="off" />
+        <div class="hint">Descobrimos sozinhos que Páginas o token alcança, o Instagram de cada uma, e subscrevemos os webhooks. Se o token abranger várias Páginas, ligamos todas.</div>
       </div>
       <button class="btn btn-primary" id="add-conta">Ligar conta</button>
       <span class="msg" id="conta-msg"></span>

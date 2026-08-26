@@ -346,39 +346,68 @@ app.get("/api/accounts", requireDash, (_req, res) => {
 // o token na Meta antes de gravar — assim nao fica uma conta que nao funciona.
 app.post("/api/accounts", requireDash, async (req, res) => {
   const b = req.body || {};
-  const page_token = String(b.page_token || "").trim();
-  if (!page_token) return res.status(400).json({ ok: false, error: "Falta o token da Página." });
+  const token = String(b.page_token || "").trim();
+  if (!token) return res.status(400).json({ ok: false, error: "Falta o token." });
+  const G = "https://graph.facebook.com/v21.0";
+  const pedir = async (url) => {
+    const r = await fetch(url);
+    return r.json().catch(() => ({}));
+  };
+
   try {
-    const r = await fetch(
-      `https://graph.facebook.com/v21.0/me?fields=id,name,instagram_business_account{id,username}&access_token=${encodeURIComponent(page_token)}`
+    // Aceitamos QUALQUER token: da Pagina, de utilizador ou de Usuario do
+    // Sistema. Primeiro perguntamos que Paginas o token alcanca; se nao
+    // alcancar nenhuma, e porque ja e o token de uma Pagina.
+    const paginas = [];
+    const lista = await pedir(
+      `${G}/me/accounts?fields=id,name,access_token,instagram_business_account{id,username}&access_token=${encodeURIComponent(token)}`
     );
-    const d = await r.json().catch(() => ({}));
-    if (d.error || !d.id) {
-      return res.status(400).json({ ok: false, error: d.error?.message || "Token inválido." });
+    if (Array.isArray(lista.data) && lista.data.length) {
+      for (const p of lista.data) if (p.access_token) paginas.push(p);
+    } else {
+      const eu = await pedir(
+        `${G}/me?fields=id,name,instagram_business_account{id,username}&access_token=${encodeURIComponent(token)}`
+      );
+      if (eu.error || !eu.id) {
+        return res.status(400).json({ ok: false, error: eu.error?.message || "Token inválido." });
+      }
+      paginas.push({ ...eu, access_token: token });
     }
-    const ig = d.instagram_business_account || {};
-    const id = upsertAccount({
-      nome: b.nome || d.name || "",
-      page_id: d.id,
-      page_token,
-      ig_user_id: ig.id || "",
-      ig_username: ig.username || "",
-    });
-    // Subscreve logo a Pagina aos webhooks (feed) — assim o Facebook desta
-    // conta comeca a funcionar sem mais nenhum passo manual.
-    let webhook = "não subscrita";
-    try {
-      const sub = await fetch(`https://graph.facebook.com/v21.0/${d.id}/subscribed_apps`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ subscribed_fields: "feed", access_token: page_token }),
+
+    // Se pedirem uma Pagina especifica, fica so essa.
+    const soEsta = String(b.page_id || "").trim();
+    const alvo = soEsta ? paginas.filter((p) => p.id === soEsta) : paginas;
+    if (!alvo.length) {
+      return res.status(400).json({ ok: false, error: "Este token não alcança nenhuma Página." });
+    }
+
+    const ligadas = [];
+    for (const p of alvo) {
+      const ig = p.instagram_business_account || {};
+      const id = upsertAccount({
+        nome: p.name || "",
+        page_id: p.id,
+        page_token: p.access_token,
+        ig_user_id: ig.id || "",
+        ig_username: ig.username || "",
       });
-      const sd = await sub.json().catch(() => ({}));
-      webhook = sd.success ? "subscrita" : sd.error?.message || "falhou";
-    } catch (e) {
-      webhook = e.message;
+      // Subscreve logo a Pagina aos webhooks (feed) — assim o Facebook desta
+      // conta comeca a funcionar sem mais nenhum passo manual.
+      let webhook = "não subscrita";
+      try {
+        const sub = await fetch(`${G}/${p.id}/subscribed_apps`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ subscribed_fields: "feed", access_token: p.access_token }),
+        });
+        const sd = await sub.json().catch(() => ({}));
+        webhook = sd.success ? "subscrita" : sd.error?.message || "falhou";
+      } catch (e) {
+        webhook = e.message;
+      }
+      if (id) ligadas.push({ ...getAccount(id), webhook });
     }
-    res.json({ ok: Boolean(id), account: getAccount(id), webhook });
+    res.json({ ok: ligadas.length > 0, accounts: ligadas });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
