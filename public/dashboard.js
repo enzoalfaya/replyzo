@@ -191,6 +191,16 @@ async function onMainClick(e) {
     return;
   }
 
+  // Voltar a perguntar à Meta o que está ligado (depois de ligares o IG).
+  const refC = e.target.closest("button[data-refresh-conta]");
+  if (refC) {
+    refC.disabled = true;
+    refC.textContent = "A verificar…";
+    await api(`/api/accounts/${refC.dataset.refreshConta}/refresh`, { method: "POST" });
+    await load();
+    return;
+  }
+
   // Remover uma conta (as regras dela ficam guardadas).
   const delC = e.target.closest("button[data-del-conta]");
   if (delC) {
@@ -541,27 +551,46 @@ function actRowHtml(ev) {
 /** Lista de contas ligadas + formulário para adicionar outra. */
 function contasHtml() {
   const contas = data.accounts || [];
-  const linha = (c) => `
-    <div class="rule-row">
-      <span class="pbadge fb">${FB_SVG}</span>
-      <div class="rule-mid">
-        <div class="rule-kw"><b>${escapeHtml(c.nome || c.page_id)}</b></div>
-        <div class="rule-meta">Página ${escapeHtml(c.page_id)}${c.ig_username ? " · Instagram @" + escapeHtml(c.ig_username) : " · sem Instagram ligado"}</div>
+  const linha = (c) => {
+    const temIg = Boolean(c.ig_username || c.ig_user_id);
+    return `
+    <div class="conta-row">
+      <div class="conta-nome">${escapeHtml(c.nome || c.page_id)}</div>
+      <div class="conta-redes">
+        <span class="conta-rede on">${FB_SVG}<b>Facebook</b><small>${escapeHtml(c.page_id)}</small></span>
+        <span class="conta-rede ${temIg ? "on" : "off"}">${IG_SVG}<b>Instagram</b><small>${
+          temIg ? "@" + escapeHtml(c.ig_username || c.ig_user_id) : "não ligado"
+        }</small></span>
       </div>
-      <div class="rule-acts">
+      ${
+        temIg
+          ? ""
+          : `<div class="conta-aviso">
+               O Instagram desta conta não está ligado à Página, por isso só o Facebook responde.
+               Liga-o na app do Instagram (<b>Definições → Conta profissional → Página do Facebook</b>)
+               ou no Meta Business Suite, e depois carrega em <b>Verificar de novo</b>.
+             </div>`
+      }
+      <div class="conta-acoes">
+        <button class="btn btn-ghost" data-refresh-conta="${c.id}">Verificar de novo</button>
         <button class="icon-btn" data-del-conta="${c.id}" title="Remover conta" aria-label="Remover conta">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
         </button>
       </div>
     </div>`;
+  };
   return `<div class="card section-gap">
     <div class="card-head"><h2>Contas ligadas</h2><div class="spacer"></div><div class="sub">${contas.length}</div></div>
     ${contas.map(linha).join("") || '<div class="conn-help" style="padding:16px 18px">Ainda não há contas ligadas.</div>'}
     <div style="padding:16px 18px;border-top:1px solid var(--line)">
       <div class="field" style="margin-bottom:8px">
-        <label for="nova-conta">Adicionar outra conta</label>
+        <label for="nova-conta">Ligar outra conta (Facebook + Instagram)</label>
         <input type="text" id="nova-conta" placeholder="Cola aqui um token da Meta (da Página, do teu utilizador ou do Usuário do Sistema)" autocomplete="off" />
-        <div class="hint">Descobrimos sozinhos que Páginas o token alcança, o Instagram de cada uma, e subscrevemos os webhooks. Se o token abranger várias Páginas, ligamos todas.</div>
+        <div class="hint">
+          Cada conta é uma <b>Página do Facebook + o Instagram ligado a ela</b> — é assim que a Meta obriga
+          (a API que envia DMs no Instagram passa sempre pela Página). Descobrimos as Páginas que o token
+          alcança, o Instagram de cada uma, e subscrevemos os webhooks.
+        </div>
       </div>
       <button class="btn btn-primary" id="add-conta">Ligar conta</button>
       <span class="msg" id="conta-msg"></span>

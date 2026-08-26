@@ -413,6 +413,30 @@ app.post("/api/accounts", requireDash, async (req, res) => {
   }
 });
 
+// Voltar a perguntar a Meta o que esta ligado a esta conta. Util depois de
+// ligares o Instagram a Pagina: nao e preciso apagar e voltar a criar.
+app.post("/api/accounts/:id/refresh", requireDash, async (req, res) => {
+  const acc = getAccount(req.params.id);
+  if (!acc) return res.status(404).json({ ok: false, error: "Conta não encontrada." });
+  try {
+    const r = await fetch(
+      `https://graph.facebook.com/v21.0/${acc.page_id}?fields=name,instagram_business_account{id,username}&access_token=${encodeURIComponent(acc.page_token)}`
+    );
+    const d = await r.json().catch(() => ({}));
+    if (d.error) return res.status(400).json({ ok: false, error: d.error.message });
+    const ig = d.instagram_business_account || {};
+    upsertAccount({
+      ...acc,
+      nome: d.name || acc.nome,
+      ig_user_id: ig.id || "",
+      ig_username: ig.username || "",
+    });
+    res.json({ ok: true, account: getAccount(acc.id) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 app.delete("/api/accounts/:id", requireDash, (req, res) => {
   res.json({ ok: deleteAccount(req.params.id) });
 });
