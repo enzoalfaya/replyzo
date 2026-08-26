@@ -305,6 +305,15 @@
       .media-tile.all span { font-size: 11px; font-weight: 700; color: var(--ink); padding: 0 6px; text-align: center; }
       .media-empty { font-size: 12px; color: var(--muted); padding: 10px 0; grid-column: 1 / -1; }
 
+      /* ---------- Seletor de conta ---------- */
+      .conta-sel {
+        border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+        border-radius: 10px; padding: 8px 10px; font: inherit; font-size: 13px;
+        font-weight: 600; cursor: pointer; max-width: 220px;
+      }
+      .conta-sel:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(91,91,214,.15); }
+      .conta-sel[hidden] { display: none; }
+
       /* ---------- Seletor de período ---------- */
       .periodo { display: flex; gap: 6px; margin-bottom: 16px; flex-wrap: wrap; }
       .periodo button {
@@ -611,6 +620,7 @@
             <div class="crumb" id="page-crumb">Comentários → resposta + DM, em piloto automático</div>
           </div>
           <div class="spacer"></div>
+          <select id="conta-sel" class="conta-sel" title="Conta"></select>
           <button class="icon-btn" id="refresh" title="Atualizar" aria-label="Atualizar">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           </button>

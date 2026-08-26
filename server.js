@@ -27,6 +27,11 @@ import {
   resetClicks,
   markConversion,
   backfillEventStrategies,
+  listAccounts,
+  getAccount,
+  upsertAccount,
+  deleteAccount,
+  migrarContaDoEnv,
 } from "./lib/db.js";
 import {
   metaVerifyChallenge,
@@ -41,6 +46,8 @@ import {
   backfillComments,
   diagnostics,
   usoMeta,
+  contaDoEnv,
+  completarConta,
 } from "./lib/social.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -173,14 +180,37 @@ function requireDash(req, res, next) {
 //  API de gestao das regras (todas exigem a senha do dashboard).
 // -----------------------------------------------------------------------------
 
+
+// -----------------------------------------------------------------------------
+//  Resolve a conta de um pedido: usa ?account=N (ou o campo account_id do
+//  corpo) e, se nao vier nada, a primeira conta ativa.
+// -----------------------------------------------------------------------------
+function contaDoPedido(req) {
+  const id = Number(req.query.account || req.body?.account_id) || 0;
+  if (id) return getAccount(id);
+  return listAccounts({ activeOnly: true })[0] || null;
+}
+
 // Estado + lista de regras + últimos eventos + contagens (KPIs).
 app.get("/api/automation", requireDash, (req, res) => {
+  // `account` = conta escolhida no painel (0/vazio = todas juntas).
+  const accountId = Number(req.query.account) || 0;
+  const contas = listAccounts();
+  const acc = accountId ? getAccount(accountId) : null;
   res.json({
-    igConfigured: igConfigured(),
-    fbConfigured: fbConfigured(),
-    rules: listRules(),
-    events: listAutomationEvents({ limit: 100 }),
-    stats: automationStats({ since: Number(req.query.since) || 0 }),
+    accounts: contas.map((c) => ({
+      id: c.id,
+      nome: c.nome,
+      page_id: c.page_id,
+      ig_username: c.ig_username,
+      active: c.active,
+    })),
+    accountId,
+    igConfigured: igConfigured(acc || contas[0]),
+    fbConfigured: fbConfigured(acc || contas[0]),
+    rules: listRules({ accountId }),
+    events: listAutomationEvents({ limit: 100, accountId }),
+    stats: automationStats({ since: Number(req.query.since) || 0, accountId }),
   });
 });
 
@@ -230,6 +260,7 @@ app.post("/api/automation/rules", requireDash, (req, res) => {
     dm_kind: b.dm_kind === "button" ? "button" : "text",
     dm_btn_label: b.dm_btn_label || "",
     dm_btn_url: b.dm_btn_url || "",
+    account_id: Number(b.account_id) || contaDoPedido(req)?.id || 0,
   });
   if (!id) return res.status(500).json({ ok: false, error: "Não foi possível criar a regra." });
   backfillEventStrategies();
@@ -237,10 +268,12 @@ app.post("/api/automation/rules", requireDash, (req, res) => {
 });
 
 // Diagnóstico da saúde dos tokens (IG/FB ainda válidos junto da Meta?).
-app.get("/api/diag", requireDash, async (_req, res) => {
+app.get("/api/diag", requireDash, async (req, res) => {
   // Junta o consumo REAL dos limites da Meta (percentagem 0-100), para se ver
   // com dados se ha margem para responder mais depressa.
-  res.json({ ...(await diagnostics()), uso: usoMeta() });
+  const acc = contaDoPedido(req);
+  if (!acc) return res.status(400).json({ error: "Sem contas ligadas." });
+  res.json({ ...(await diagnostics(acc)), conta: acc.nome || acc.page_id, uso: usoMeta() });
 });
 
 // Últimos webhooks que a Meta nos entregou (memória, desde o último arranque).
@@ -279,8 +312,10 @@ app.post("/api/ig/subscribe", requireDash, async (_req, res) => {
 
 // Forca uma sondagem imediata dos comentarios do Instagram (para testar sem
 // esperar pelo intervalo). Devolve quantos comentarios viu e quantos tratou.
-app.post("/api/ig/poll", requireDash, async (_req, res) => {
-  const r = await pollInstagramComments();
+app.post("/api/ig/poll", requireDash, async (req, res) => {
+  const acc = contaDoPedido(req);
+  if (!acc) return res.status(400).json({ ok: false, error: "Sem contas ligadas." });
+  const r = await pollInstagramComments(acc);
   res.status(r.ok ? 200 : 400).json(r);
 });
 
@@ -290,17 +325,61 @@ app.post("/api/ig/poll", requireDash, async (_req, res) => {
 app.post("/api/backfill", requireDash, async (req, res) => {
   const b = req.body || {};
   const platform = b.platform === "ig" ? "ig" : "fb";
-  const r = await backfillComments(platform, String(b.media_id || ""), {
+  const acc = contaDoPedido(req);
+  if (!acc) return res.status(400).json({ ok: false, error: "Sem contas ligadas." });
+  const r = await backfillComments(acc, platform, String(b.media_id || ""), {
     limit: Math.min(200, Math.max(1, Number(b.limit) || 30)),
     dryRun: b.dry_run !== false,
   });
   res.status(r.ok ? 200 : 400).json(r);
 });
 
+
+// -----------------------------------------------------------------------------
+//  Contas ligadas (varios perfis no mesmo painel).
+// -----------------------------------------------------------------------------
+app.get("/api/accounts", requireDash, (_req, res) => {
+  res.json({ ok: true, accounts: listAccounts() });
+});
+
+// Adiciona (ou atualiza) uma conta a partir de um token de Pagina. Confirmamos
+// o token na Meta antes de gravar — assim nao fica uma conta que nao funciona.
+app.post("/api/accounts", requireDash, async (req, res) => {
+  const b = req.body || {};
+  const page_token = String(b.page_token || "").trim();
+  if (!page_token) return res.status(400).json({ ok: false, error: "Falta o token da Página." });
+  try {
+    const r = await fetch(
+      `https://graph.facebook.com/v21.0/me?fields=id,name,instagram_business_account{id,username}&access_token=${encodeURIComponent(page_token)}`
+    );
+    const d = await r.json().catch(() => ({}));
+    if (d.error || !d.id) {
+      return res.status(400).json({ ok: false, error: d.error?.message || "Token inválido." });
+    }
+    const ig = d.instagram_business_account || {};
+    const id = upsertAccount({
+      nome: b.nome || d.name || "",
+      page_id: d.id,
+      page_token,
+      ig_user_id: ig.id || "",
+      ig_username: ig.username || "",
+    });
+    res.json({ ok: Boolean(id), account: getAccount(id) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.delete("/api/accounts/:id", requireDash, (req, res) => {
+  res.json({ ok: deleteAccount(req.params.id) });
+});
+
 // Publicacoes recentes (com miniatura) para escolher a que a regra se aplica.
 app.get("/api/media", requireDash, async (req, res) => {
   const platform = req.query.platform === "fb" ? "fb" : "ig";
-  const r = await listMedia(platform, 24);
+  const acc = contaDoPedido(req);
+  if (!acc) return res.status(400).json({ ok: false, error: "Sem contas ligadas." });
+  const r = await listMedia(acc, platform, 24);
   res.status(r.ok ? 200 : 400).json(r);
 });
 
@@ -368,32 +447,44 @@ app.listen(PORT, () => {
   } else {
     console.log("  Senha do dashboard: (definida no .env)");
   }
-  if (!igConfigured()) console.log("  [aviso] Instagram por configurar (PAGE_ID / PAGE_ACCESS_TOKEN).");
-  if (!fbConfigured()) console.log("  [aviso] Facebook por configurar (PAGE_ACCESS_TOKEN).");
 
   // Reclassifica eventos antigos com a estratégia atual das regras.
   const n = backfillEventStrategies();
   if (n) console.log(`  [funil] ${n} eventos reclassificados por estratégia`);
 
   // -------------------------------------------------------------------------
+  //  Contas. A conta do .env passa a ser a primeira linha da tabela `accounts`
+  //  (e as regras/eventos antigos ficam ligados a ela). Dai em diante as
+  //  contas gerem-se pelo painel.
+  // -------------------------------------------------------------------------
+  const env = contaDoEnv();
+  if (env) migrarContaDoEnv(env);
+  const contas = listAccounts({ activeOnly: true });
+  for (const c of contas) completarConta(c).catch(() => {});
+  console.log(`  [contas] ${contas.length} ligada(s): ${contas.map((c) => c.nome || c.page_id).join(", ") || "nenhuma"}`);
+
+  // -------------------------------------------------------------------------
   //  Instagram por SONDAGEM. A Meta so entrega webhooks de comentarios do
   //  Instagram a apps com Advanced Access (App Review), por isso vamos nos
   //  buscar os comentarios de X em X segundos. O Facebook continua por webhook.
+  //  Com varias contas, sondamos TODAS (uma de cada vez, para nao disparar
+  //  tudo ao mesmo tempo).
   // -------------------------------------------------------------------------
-  if (igConfigured()) {
-    // 180s: com 3 publicacoes sao 4 chamadas por sondagem = 80/hora, dentro do
-    // limite da Meta (~200/hora). A 60s gastavamos 360/hora e a conta era
-    // bloqueada repetidamente.
-    const cada = Math.max(20, Number(process.env.IG_POLL_SECONDS) || 60);
-    const sondar = () =>
-      pollInstagramComments()
-        .then((r) => {
-          if (!r.ok) console.warn(`  [ig-poll] falhou: ${r.error}`);
-          else if (r.handled) console.log(`  [ig-poll] ${r.handled} comentario(s) novo(s) tratados`);
-        })
-        .catch((e) => console.error("  [ig-poll]", e.message));
-    console.log(`  [ig] sondagem de comentarios a cada ${cada}s`);
-    sondar();
-    setInterval(sondar, cada * 1000);
-  }
+  const cada = Math.max(20, Number(process.env.IG_POLL_SECONDS) || 60);
+  const sondar = async () => {
+    for (const acc of listAccounts({ activeOnly: true })) {
+      if (!igConfigured(acc)) continue;
+      try {
+        const r = await pollInstagramComments(acc);
+        const quem = acc.nome || acc.page_id;
+        if (!r.ok) console.warn(`  [ig-poll] ${quem}: falhou — ${r.error}`);
+        else if (r.handled) console.log(`  [ig-poll] ${quem}: ${r.handled} comentario(s) tratados`);
+      } catch (e) {
+        console.error("  [ig-poll]", e.message);
+      }
+    }
+  };
+  console.log(`  [ig] sondagem de comentarios a cada ${cada}s`);
+  sondar();
+  setInterval(sondar, cada * 1000);
 });

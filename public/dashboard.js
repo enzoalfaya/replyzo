@@ -18,6 +18,7 @@ let editingId = null; // id da regra em edicao (null = nova)
 let armedDelete = null; // { id, timer } — apagar em dois passos
 let funnelStrategy = null; // estratégia selecionada no funil (null = todas)
 let periodo = 0; // dias que as métricas abrangem (0 = desde sempre)
+let contaId = Number(sessionStorage.getItem("rz_conta")) || 0; // 0 = todas
 
 const VIEW_TITLES = {
   overview: ["Visão geral", "Comentários → resposta + DM, em piloto automático"],
@@ -66,17 +67,38 @@ async function load() {
   try {
     // `periodo` = quantos dias para trás as métricas contam (0 = desde sempre).
     const desde = periodo ? Math.floor(Date.now() / 1000) - periodo * 86400 : 0;
-    const res = await fetch(`/api/automation${desde ? `?since=${desde}` : ""}`, {
+    const qs = new URLSearchParams();
+    if (desde) qs.set("since", String(desde));
+    if (contaId) qs.set("account", String(contaId));
+    const res = await fetch(`/api/automation${qs.toString() ? `?${qs}` : ""}`, {
       headers: { "x-dash-key": sessionStorage.getItem(KEY_STORE) || "" },
     });
     if (res.status === 401) { sessionStorage.removeItem(KEY_STORE); showGate("Senha incorreta. Tenta de novo."); return; }
     if (!res.ok) throw new Error();
     data = await res.json();
     renderSidebarDots();
+    renderContas();
     renderView();
   } catch {
     mainView.innerHTML = `<div class="card"><div class="empty"><h3>Não foi possível carregar</h3><p>Verifica a ligação e tenta de novo.</p><button class="btn btn-ghost" onclick="location.reload()">Recarregar</button></div></div>`;
   }
+}
+
+/**
+ * Seletor de contas. Com uma só conta fica escondido — não vale a pena
+ * mostrar uma escolha que não existe.
+ */
+function renderContas() {
+  const sel = document.getElementById("conta-sel");
+  const contas = data.accounts || [];
+  sel.hidden = contas.length < 2;
+  if (sel.hidden) return;
+  const nome = (c) => c.nome || (c.ig_username ? "@" + c.ig_username : c.page_id);
+  sel.innerHTML =
+    `<option value="0"${contaId ? "" : " selected"}>Todas as contas</option>` +
+    contas
+      .map((c) => `<option value="${c.id}"${c.id === contaId ? " selected" : ""}>${escapeHtml(nome(c))}</option>`)
+      .join("");
 }
 
 function renderSidebarDots() {
@@ -91,6 +113,11 @@ function bindChrome() {
     if (btn) switchView(btn.dataset.view);
   });
   document.getElementById("refresh").addEventListener("click", load);
+  document.getElementById("conta-sel").addEventListener("change", (e) => {
+    contaId = Number(e.target.value) || 0;
+    sessionStorage.setItem("rz_conta", String(contaId));
+    load();
+  });
   document.getElementById("new-rule").addEventListener("click", () => openEditor(null));
   bindEditor();
 
@@ -141,6 +168,41 @@ async function onMainClick(e) {
     const r = await api(`/api/automation/rules/${dup.dataset.dup}/duplicate`, { method: "POST" });
     await load();
     if (r && r.ok && r.rule) openEditor(r.rule);
+    return;
+  }
+
+  // Ligar uma conta nova a partir do token da Página.
+  const addC = e.target.closest("#add-conta");
+  if (addC) {
+    const campo = document.getElementById("nova-conta");
+    const msg = document.getElementById("conta-msg");
+    const token = campo.value.trim();
+    if (!token) { msg.textContent = "Cola o token da Página."; return; }
+    addC.disabled = true;
+    msg.textContent = "A confirmar na Meta…";
+    const r = await api("/api/accounts", { method: "POST", body: { page_token: token } });
+    addC.disabled = false;
+    if (r && r.ok) { campo.value = ""; msg.textContent = ""; await load(); }
+    else msg.textContent = (r && r.error) || "Token inválido.";
+    return;
+  }
+
+  // Remover uma conta (as regras dela ficam guardadas).
+  const delC = e.target.closest("button[data-del-conta]");
+  if (delC) {
+    const id = Number(delC.dataset.delConta);
+    if (armedDelete?.id === "c" + id) {
+      disarmDelete();
+      await api(`/api/accounts/${id}`, { method: "DELETE" });
+      if (contaId === id) { contaId = 0; sessionStorage.setItem("rz_conta", "0"); }
+      load();
+    } else {
+      disarmDelete();
+      delC.classList.add("btn", "btn-danger-soft");
+      delC.style.width = "auto";
+      delC.textContent = "Remover?";
+      armedDelete = { id: "c" + id, timer: setTimeout(() => { disarmDelete(); renderView(); }, 3500) };
+    }
     return;
   }
 
@@ -472,6 +534,37 @@ function actRowHtml(ev) {
   </div>`;
 }
 
+/** Lista de contas ligadas + formulário para adicionar outra. */
+function contasHtml() {
+  const contas = data.accounts || [];
+  const linha = (c) => `
+    <div class="rule-row">
+      <span class="pbadge fb">${FB_SVG}</span>
+      <div class="rule-mid">
+        <div class="rule-kw"><b>${escapeHtml(c.nome || c.page_id)}</b></div>
+        <div class="rule-meta">Página ${escapeHtml(c.page_id)}${c.ig_username ? " · Instagram @" + escapeHtml(c.ig_username) : " · sem Instagram ligado"}</div>
+      </div>
+      <div class="rule-acts">
+        <button class="icon-btn" data-del-conta="${c.id}" title="Remover conta" aria-label="Remover conta">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+        </button>
+      </div>
+    </div>`;
+  return `<div class="card section-gap">
+    <div class="card-head"><h2>Contas ligadas</h2><div class="spacer"></div><div class="sub">${contas.length}</div></div>
+    ${contas.map(linha).join("") || '<div class="conn-help" style="padding:16px 18px">Ainda não há contas ligadas.</div>'}
+    <div style="padding:16px 18px;border-top:1px solid var(--line)">
+      <div class="field" style="margin-bottom:8px">
+        <label for="nova-conta">Adicionar outra conta</label>
+        <input type="text" id="nova-conta" placeholder="Cola aqui o token da Página (Page Access Token)" autocomplete="off" />
+        <div class="hint">Vamos à Meta buscar o nome da Página e o Instagram ligado — não precisas de mais nada.</div>
+      </div>
+      <button class="btn btn-primary" id="add-conta">Ligar conta</button>
+      <span class="msg" id="conta-msg"></span>
+    </div>
+  </div>`;
+}
+
 function renderConnections() {
   const card = (p, name, on, helpOn, helpOff) => `
     <div class="card conn-card">
@@ -484,7 +577,7 @@ function renderConnections() {
       </div>
       <div class="conn-help">${on ? helpOn : helpOff}</div>
     </div>`;
-  mainView.innerHTML = `<div class="conn-grid">
+  mainView.innerHTML = `${contasHtml()}<div class="conn-grid">
     ${card("ig", "Instagram", data.igConfigured,
       "A responder a comentários e a enviar DMs. Se trocares o token na Meta, atualiza o <code>.env</code> e reinicia.",
       "Preenche <code>IG_USER_ID</code> e <code>IG_ACCESS_TOKEN</code> no <code>.env</code> e reinicia o servidor. Os passos completos estão no README (secção «Setup na Meta»).")}
