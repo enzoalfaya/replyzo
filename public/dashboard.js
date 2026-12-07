@@ -113,6 +113,11 @@ function bindChrome() {
     if (btn) switchView(btn.dataset.view);
   });
   document.getElementById("refresh").addEventListener("click", load);
+  // Trocar o perfil no editor muda as publicações disponíveis.
+  document.getElementById("t-follow").addEventListener("change", sincFollow);
+  document.getElementById("ed-conta").addEventListener("change", () => {
+    loadMedia(editorForm.platform.value, "");
+  });
   document.getElementById("conta-sel").addEventListener("change", (e) => {
     contaId = Number(e.target.value) || 0;
     sessionStorage.setItem("rz_conta", String(contaId));
@@ -201,10 +206,12 @@ async function onMainClick(e) {
     return;
   }
 
-  // Remover uma conta (as regras dela ficam guardadas).
+  // Remover um perfil: corta a ligação e desliga as regras dele, mas o
+  // histórico (atividade e vendas) fica — por isso basta uma confirmação.
   const delC = e.target.closest("button[data-del-conta]");
   if (delC) {
     const id = Number(delC.dataset.delConta);
+    const c = (data.accounts || []).find((x) => x.id === id) || {};
     if (armedDelete?.id === "c" + id) {
       disarmDelete();
       await api(`/api/accounts/${id}`, { method: "DELETE" });
@@ -212,10 +219,28 @@ async function onMainClick(e) {
       load();
     } else {
       disarmDelete();
-      delC.classList.add("btn", "btn-danger-soft");
-      delC.style.width = "auto";
-      delC.textContent = "Remover?";
-      armedDelete = { id: "c" + id, timer: setTimeout(() => { disarmDelete(); renderView(); }, 3500) };
+      delC.classList.add("btn-danger-soft");
+      delC.textContent = `Remover? (${fmtInt.format(c.regras || 0)} automações param)`;
+      armedDelete = { id: "c" + id, timer: setTimeout(() => { disarmDelete(); renderView(); }, 4500) };
+    }
+    return;
+  }
+
+  // Apagar o histórico de um perfil removido. Isto destrói vendas registadas,
+  // por isso a confirmação diz exatamente o que desaparece.
+  const purgeC = e.target.closest("button[data-purge-conta]");
+  if (purgeC) {
+    const id = Number(purgeC.dataset.purgeConta);
+    const c = (data.accounts || []).find((x) => x.id === id) || {};
+    if (armedDelete?.id === "p" + id) {
+      disarmDelete();
+      await api(`/api/accounts/${id}?purge=1`, { method: "DELETE" });
+      load();
+    } else {
+      disarmDelete();
+      purgeC.classList.add("btn-danger-soft");
+      purgeC.textContent = `Apagar ${fmtInt.format(c.eventos || 0)} registos e ${fmtInt.format(c.vendas || 0)} vendas? Não se recupera.`;
+      armedDelete = { id: "p" + id, timer: setTimeout(() => { disarmDelete(); renderView(); }, 5500) };
     }
     return;
   }
@@ -315,6 +340,7 @@ function platformsHtml() {
       <div class="pl-lines">
         ${linha("Respostas públicas", fmtInt.format(s.publics || 0))}
         ${linha("DMs enviadas", fmtInt.format(s.dms || 0))}
+        ${s.heldFollow ? linha("Pediram mas não seguem", fmtInt.format(s.heldFollow), "<em>convite enviado</em>") : ""}
         ${linha("Receberam link", fmtInt.format(s.withLink || 0))}
         ${linha("Abriram o link", fmtInt.format(s.clicked || 0), taxa != null ? `<em>${taxa}%</em>` : "")}
         ${linha("Vendas", fmtInt.format(s.purchases || 0), s.revenue ? `<em>${fmtEur.format(s.revenue / 100)}</em>` : "")}
@@ -474,6 +500,20 @@ function kwVariants(keyword) {
   return String(keyword || "").split(",").map((s) => s.trim()).filter(Boolean);
 }
 
+/**
+ * Etiqueta com o perfil. Só aparece quando estás a ver "Todas as contas" e há
+ * mais do que um — aí é preciso saber de quem é cada linha. Filtrado por um
+ * perfil, a etiqueta seria repetida em todas as linhas.
+ */
+function contaChip(accountId) {
+  const contas = data.accounts || [];
+  if (contaId || contas.length < 2) return "";
+  const c = contas.find((x) => x.id === Number(accountId));
+  if (!c) return `<span class="conta-chip orfa">perfil removido</span>`;
+  const nome = c.nome || (c.ig_username ? "@" + c.ig_username : c.page_id);
+  return `<span class="conta-chip${c.removed ? " orfa" : ""}">${escapeHtml(nome)}</span>`;
+}
+
 function ruleRowHtml(r) {
   const does = [r.reply_public ? "responde no comentário" : "", r.dm_text ? "envia DM" : ""].filter(Boolean).join(" + ") || "sem ação";
   const chips = kwVariants(r.keyword).map((k) => `<span class="kw-chip">${escapeHtml(k)}</span>`).join(" ");
@@ -481,7 +521,7 @@ function ruleRowHtml(r) {
   return `<div class="rule-row ${r.active ? "" : "off"}">
     ${pbadge(r.platform)}
     <div class="rule-mid">
-      <div class="rule-kw">${chips}${strat}</div>
+      <div class="rule-kw">${chips}${strat}${contaChip(r.account_id)}</div>
       <div class="rule-meta">${MATCH_NAMES[r.match_type] || r.match_type} · ${does}</div>
     </div>
     <div class="rule-acts">
@@ -541,18 +581,22 @@ function actRowHtml(ev) {
   return `<div class="act-row">
     <div class="act-ico ${ev.ok ? "ok" : "err"}">${ev.ok ? "✓" : "✕"}</div>
     <div class="act-mid">
-      <div class="act-title"><span class="kw-chip">${escapeHtml(kw)}</span> ${pills}</div>
+      <div class="act-title"><span class="kw-chip">${escapeHtml(kw)}</span>${contaChip(ev.account_id)} ${pills}</div>
       <div class="act-sub" title="${escapeHtml(ev.error || "")}">${sub}</div>
     </div>
     <div class="act-time">${relTime(ev.created)}</div>
   </div>`;
 }
 
-/** Lista de contas ligadas + formulário para adicionar outra. */
+/** Lista de perfis ligados + formulário para adicionar outro. */
 function contasHtml() {
-  const contas = data.accounts || [];
+  const todas = data.accounts || [];
+  const ligadas = todas.filter((c) => !c.removed);
+  const removidas = todas.filter((c) => c.removed);
+
   const linha = (c) => {
     const temIg = Boolean(c.ig_username || c.ig_user_id);
+    const n = (v) => fmtInt.format(v || 0);
     return `
     <div class="conta-row">
       <div class="conta-nome">${escapeHtml(c.nome || c.page_id)}</div>
@@ -562,37 +606,50 @@ function contasHtml() {
           temIg ? "@" + escapeHtml(c.ig_username || c.ig_user_id) : "não ligado"
         }</small></span>
       </div>
+      <div class="conta-nums">${n(c.regras)} automações · ${n(c.eventos)} comentários tratados · ${n(c.vendas)} vendas</div>
       ${
         temIg
           ? ""
           : `<div class="conta-aviso">
-               O Instagram desta conta não está ligado à Página, por isso só o Facebook responde.
+               O Instagram deste perfil não está ligado à Página, por isso só o Facebook responde.
                Liga-o na app do Instagram (<b>Definições → Conta profissional → Página do Facebook</b>)
-               ou no Meta Business Suite, e depois carrega em <b>Verificar de novo</b>.
+               e depois carrega em <b>Verificar de novo</b>.
              </div>`
       }
       <div class="conta-acoes">
         <button class="btn btn-ghost" data-refresh-conta="${c.id}">Verificar de novo</button>
-        <button class="icon-btn" data-del-conta="${c.id}" title="Remover conta" aria-label="Remover conta">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-        </button>
+        <button class="btn btn-ghost" data-del-conta="${c.id}">Remover perfil</button>
       </div>
     </div>`;
   };
+
+  const linhaRemovida = (c) => `
+    <div class="conta-row removida">
+      <div class="conta-nome">${escapeHtml(c.nome || c.page_id)} <span class="conta-chip orfa">removido</span></div>
+      <div class="conta-nums">
+        Já não responde. O histórico ficou guardado:
+        ${fmtInt.format(c.eventos || 0)} comentários · ${fmtInt.format(c.vendas || 0)} vendas.
+      </div>
+      <div class="conta-acoes">
+        <button class="btn btn-ghost" data-purge-conta="${c.id}">Apagar histórico</button>
+      </div>
+    </div>`;
+
   return `<div class="card section-gap">
-    <div class="card-head"><h2>Contas ligadas</h2><div class="spacer"></div><div class="sub">${contas.length}</div></div>
-    ${contas.map(linha).join("") || '<div class="conn-help" style="padding:16px 18px">Ainda não há contas ligadas.</div>'}
+    <div class="card-head"><h2>Perfis ligados</h2><div class="spacer"></div><div class="sub">${ligadas.length}</div></div>
+    ${ligadas.map(linha).join("") || '<div class="conn-help" style="padding:16px 18px">Ainda não há perfis ligados.</div>'}
+    ${removidas.length ? removidas.map(linhaRemovida).join("") : ""}
     <div style="padding:16px 18px;border-top:1px solid var(--line)">
       <div class="field" style="margin-bottom:8px">
-        <label for="nova-conta">Ligar outra conta (Facebook + Instagram)</label>
+        <label for="nova-conta">Ligar outro perfil (Facebook + Instagram)</label>
         <input type="text" id="nova-conta" placeholder="Cola aqui um token da Meta (da Página, do teu utilizador ou do Usuário do Sistema)" autocomplete="off" />
         <div class="hint">
-          Cada conta é uma <b>Página do Facebook + o Instagram ligado a ela</b> — é assim que a Meta obriga
+          Cada perfil é uma <b>Página do Facebook + o Instagram ligado a ela</b> — é assim que a Meta obriga
           (a API que envia DMs no Instagram passa sempre pela Página). Descobrimos as Páginas que o token
           alcança, o Instagram de cada uma, e subscrevemos os webhooks.
         </div>
       </div>
-      <button class="btn btn-primary" id="add-conta">Ligar conta</button>
+      <button class="btn btn-primary" id="add-conta">Ligar perfil</button>
       <span class="msg" id="conta-msg"></span>
     </div>
   </div>`;
@@ -642,7 +699,10 @@ function bindEditor() {
 
   // Trocar de plataforma recarrega as publicações (as do IG não são as do FB).
   editorForm.querySelectorAll('input[name="platform"]').forEach((radio) => {
-    radio.addEventListener("change", () => loadMedia(editorForm.platform.value, ""));
+    radio.addEventListener("change", () => {
+      loadMedia(editorForm.platform.value, "");
+      sincFollow(); // o filtro de seguidores só existe no Instagram
+    });
   });
 
   // Escolher a publicação (delegação: os cartões são criados dinamicamente).
@@ -721,6 +781,7 @@ function bindEditor() {
 
     const body = {
       ...(editingId ? { id: editingId } : {}),
+      account_id: Number(document.getElementById("ed-conta").value) || 0,
       platform: editorForm.platform.value,
       // No servidor as variações continuam separadas por vírgula.
       keyword: palavras.join(", "),
@@ -737,6 +798,8 @@ function bindEditor() {
       dm_kind: document.getElementById("f-dm-kind").value,
       dm_btn_label: document.getElementById("f-btn-label").value.trim(),
       dm_btn_url: document.getElementById("f-btn-url").value.trim(),
+      require_follow: document.getElementById("t-follow").checked ? 1 : 0,
+      dm_sem_seguir: document.getElementById("f-sem-seguir").value.trim(),
     };
     // Sem DM ligada, o botão não faz sentido: limpa para não confundir depois.
     if (!dm && body.dm_kind === "button") body.dm_kind = "text";
@@ -753,17 +816,52 @@ function bindEditor() {
   });
 }
 
+/** Enche o seletor de perfil do editor (só com os perfis ligados). */
+/**
+ * O filtro "só a quem segue" só existe no Instagram: a Meta não dá forma de
+ * saber quem segue uma Página de Facebook. No Facebook escondemos a opção em
+ * vez de a mostrar sem efeito.
+ */
+function sincFollow() {
+  const ig = editorForm.platform.value === "ig";
+  const row = document.getElementById("row-follow");
+  const on = document.getElementById("t-follow");
+  row.hidden = !ig;
+  if (!ig) on.checked = false;
+  document.getElementById("wrap-sem-seguir").hidden = !ig || !on.checked;
+}
+
+function preencherContasEditor(selecionado) {
+  const wrap = document.getElementById("wrap-conta");
+  const sel = document.getElementById("ed-conta");
+  const ligadas = (data.accounts || []).filter((c) => !c.removed);
+  const nome = (c) => c.nome || (c.ig_username ? "@" + c.ig_username : c.page_id);
+  sel.innerHTML = ligadas
+    .map((c) => `<option value="${c.id}">${escapeHtml(nome(c))}</option>`)
+    .join("");
+  // Com um só perfil não há escolha a fazer — escondemos o campo.
+  wrap.hidden = ligadas.length < 2;
+  const querido = Number(selecionado) || 0;
+  sel.value = ligadas.some((c) => c.id === querido) ? String(querido) : String(ligadas[0]?.id || "");
+}
+
 function openEditor(rule) {
   editingId = rule ? rule.id : null;
   document.getElementById("editor-title").textContent = rule ? "Editar automação" : "Nova automação";
   document.getElementById("editor-save").textContent = rule ? "Guardar alterações" : "Guardar automação";
   document.getElementById("editor-msg").textContent = "";
   editorForm.reset();
+  // Perfil da regra. Com um só perfil ligado o campo fica escondido e é
+  // preenchido sozinho; com vários, obriga a escolher.
+  preencherContasEditor(rule?.account_id || contaId || 0);
   editorForm.platform.value = rule?.platform || "ig";
   editorForm.match_type.value = rule?.match_type || "contains";
   editorForm.strategy.value = rule?.strategy || "";
   editorForm.step_label.value = rule?.step_label || "";
   document.getElementById("f-dm").value = rule?.dm_text || "";
+  document.getElementById("t-follow").checked = Boolean(rule?.require_follow);
+  document.getElementById("f-sem-seguir").value = rule?.dm_sem_seguir || "";
+  sincFollow();
 
   // Palavras: no servidor vêm separadas por vírgula, aqui são uma por linha.
   repSet("kw-list", kwVariants(rule?.keyword || ""), "ex.: RECEITA");
@@ -874,7 +972,10 @@ async function loadMedia(platform, selected) {
 
   if (mediaCache[platform]) { render(mediaCache[platform]); return; }
   box.innerHTML = todas + `<div class="media-empty">a carregar publicações…</div>`;
-  const r = await api(`/api/media?platform=${platform}`);
+  // As publicacoes TEM de vir do perfil escolhido no editor — senao escolhias
+  // uma publicacao de outro perfil e a regra nunca disparava.
+  const conta = Number(document.getElementById("ed-conta")?.value) || 0;
+  const r = await api(`/api/media?platform=${platform}${conta ? `&account=${conta}` : ""}`);
   if (req !== mediaReq) return; // já se trocou de rede: ignora esta resposta
   if (r && r.ok) { mediaCache[platform] = r.media; render(r.media); }
   else {

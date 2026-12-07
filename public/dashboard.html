@@ -305,6 +305,14 @@
       .media-tile.all span { font-size: 11px; font-weight: 700; color: var(--ink); padding: 0 6px; text-align: center; }
       .media-empty { font-size: 12px; color: var(--muted); padding: 10px 0; grid-column: 1 / -1; }
 
+      /* Etiqueta do perfil nas listas (só visível em "Todas as contas") */
+      .conta-chip {
+        display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 20px;
+        background: var(--primary-soft); color: var(--primary-dark);
+        font-size: 10.5px; font-weight: 700; vertical-align: middle;
+      }
+      .conta-chip.orfa { background: var(--line); color: var(--muted); }
+
       /* ---------- Contas ligadas ---------- */
       .conta-row { padding: 16px 18px; border-bottom: 1px solid var(--line); }
       .conta-row:last-of-type { border-bottom: 0; }
@@ -325,7 +333,9 @@
         margin-top: 10px; padding: 10px 12px; border-radius: 10px;
         background: var(--warn-soft); color: #7a5a12; font-size: 12px; line-height: 1.5;
       }
-      .conta-acoes { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+      .conta-nums { margin-top: 8px; font-size: 12px; color: var(--muted); font-weight: 500; }
+      .conta-row.removida { background: var(--bg); opacity: .85; }
+      .conta-acoes { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
       .conta-acoes .btn { padding: 7px 12px; font-size: 12.5px; }
 
       /* ---------- Seletor de conta ---------- */
@@ -676,7 +686,13 @@
               <!-- ===================== PASSO 1 ===================== -->
               <section class="wiz-pane" data-step="1">
                 <h3 class="wiz-h">Onde é que esta automação funciona?</h3>
-                <p class="wiz-sub">Escolhe a rede onde estão os comentários que queres responder.</p>
+                <p class="wiz-sub">Escolhe o perfil e a rede onde estão os comentários que queres responder.</p>
+                <!-- Perfil: só aparece quando há mais do que um ligado. -->
+                <div class="field" id="wrap-conta" hidden>
+                  <label for="ed-conta">Perfil</label>
+                  <select id="ed-conta" name="account_id"></select>
+                  <div class="hint">Esta automação só responde aos comentários deste perfil.</div>
+                </div>
                 <div class="field">
                 <div class="seg" id="seg-platform">
                   <span>
@@ -796,6 +812,19 @@
                 <div class="opt-row">
                   <div><b>Responder a cada pessoa só uma vez</b><small>Quem comentar várias vezes recebe só uma resposta.</small></div>
                   <label class="tgl"><input type="checkbox" id="t-once" /><span></span></label>
+                </div>
+
+                <div class="opt-row" id="row-follow">
+                  <div>
+                    <b>Entregar só a quem segue</b>
+                    <small>Quem ainda não segue recebe um convite a seguir, em vez do material. Só no Instagram.</small>
+                  </div>
+                  <label class="tgl"><input type="checkbox" id="t-follow" /><span></span></label>
+                </div>
+                <div class="field" id="wrap-sem-seguir" hidden>
+                  <label for="f-sem-seguir">Mensagem para quem ainda não segue</label>
+                  <textarea id="f-sem-seguir" rows="2" placeholder="Para te enviar isto preciso que sigas a conta 💛 Segue e comenta outra vez que eu mando já!"></textarea>
+                  <div class="hint">Não leva o link. Assim que seguirem e comentarem de novo, recebem o material.</div>
                 </div>
 
                 <div class="grid2" style="border-top:1px solid var(--line);padding-top:14px;margin-top:14px">

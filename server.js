@@ -31,6 +31,7 @@ import {
   getAccount,
   upsertAccount,
   deleteAccount,
+  accountCounts,
   migrarContaDoEnv,
 } from "./lib/db.js";
 import {
@@ -196,14 +197,19 @@ app.get("/api/automation", requireDash, (req, res) => {
   // `account` = conta escolhida no painel (0/vazio = todas juntas).
   const accountId = Number(req.query.account) || 0;
   const contas = listAccounts();
+  // As removidas vao tambem, so para o painel conseguir pôr nome no historico
+  // que elas deixaram (vendas, atividade). Nao entram no seletor.
+  const todas = listAccounts({ incluirRemovidas: true });
   const acc = accountId ? getAccount(accountId) : null;
   res.json({
-    accounts: contas.map((c) => ({
+    accounts: todas.map((c) => ({
       id: c.id,
       nome: c.nome,
       page_id: c.page_id,
       ig_username: c.ig_username,
       active: c.active,
+      removed: c.removed ? 1 : 0,
+      ...accountCounts(c.id),
     })),
     accountId,
     igConfigured: igConfigured(acc || contas[0]),
@@ -240,11 +246,28 @@ app.post("/api/automation/rules", requireDash, (req, res) => {
       ...(b.dm_kind != null ? { dm_kind: b.dm_kind === "button" ? "button" : "text" } : {}),
       ...(b.dm_btn_label != null ? { dm_btn_label: b.dm_btn_label } : {}),
       ...(b.dm_btn_url != null ? { dm_btn_url: b.dm_btn_url } : {}),
+      ...(b.require_follow != null ? { require_follow: b.require_follow ? 1 : 0 } : {}),
+      ...(b.dm_sem_seguir != null ? { dm_sem_seguir: b.dm_sem_seguir } : {}),
+      ...(b.account_id != null ? { account_id: Number(b.account_id) || 0 } : {}),
     });
     // Etiquetar uma regra reclassifica logo os eventos antigos que ela gerou.
     backfillEventStrategies();
     return res.json({ ok, rule: getRule(b.id) });
   }
+  // A que perfil pertence a regra. Com varios perfis ligados NAO adivinhamos:
+  // uma regra no perfil errado responde pela conta errada, e isso so se
+  // descobre depois de sair para o publico.
+  const ligadas = listAccounts({ activeOnly: true });
+  const contaDaRegra = Number(b.account_id) || (ligadas.length === 1 ? ligadas[0].id : 0);
+  if (!contaDaRegra) {
+    return res.status(400).json({
+      ok: false,
+      error: ligadas.length
+        ? "Escolhe o perfil a que esta automação pertence."
+        : "Liga um perfil antes de criar automações.",
+    });
+  }
+
   const id = createRule({
     platform,
     keyword: b.keyword,
@@ -260,7 +283,9 @@ app.post("/api/automation/rules", requireDash, (req, res) => {
     dm_kind: b.dm_kind === "button" ? "button" : "text",
     dm_btn_label: b.dm_btn_label || "",
     dm_btn_url: b.dm_btn_url || "",
-    account_id: Number(b.account_id) || contaDoPedido(req)?.id || 0,
+    account_id: contaDaRegra,
+    require_follow: b.require_follow ? 1 : 0,
+    dm_sem_seguir: b.dm_sem_seguir || "",
   });
   if (!id) return res.status(500).json({ ok: false, error: "Não foi possível criar a regra." });
   backfillEventStrategies();
@@ -437,8 +462,14 @@ app.post("/api/accounts/:id/refresh", requireDash, async (req, res) => {
   }
 });
 
+// Remover um perfil. Por omissao corta a ligacao e guarda o historico (as
+// vendas que ja aconteceram continuam a contar, com o nome do perfil).
+// Com ?purge=1 apaga tambem as regras e os eventos — irreversivel.
 app.delete("/api/accounts/:id", requireDash, (req, res) => {
-  res.json({ ok: deleteAccount(req.params.id) });
+  const apagarHistorico = String(req.query.purge || "") === "1";
+  const antes = accountCounts(req.params.id);
+  const ok = deleteAccount(req.params.id, { apagarHistorico });
+  res.json({ ok, apagarHistorico, removido: antes });
 });
 
 // Publicacoes recentes (com miniatura) para escolher a que a regra se aplica.
