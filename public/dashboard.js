@@ -725,9 +725,11 @@ function contasHtml() {
         <label for="nova-conta">Ligar outro perfil (Facebook + Instagram)</label>
         <input type="text" id="nova-conta" placeholder="Cola aqui um token da Meta (da Página, do teu utilizador ou do Usuário do Sistema)" autocomplete="off" />
         <div class="hint">
-          Cada perfil é uma <b>Página do Facebook + o Instagram ligado a ela</b> — é assim que a Meta obriga
-          (a API que envia DMs no Instagram passa sempre pela Página). Descobrimos as Páginas que o token
-          alcança, o Instagram de cada uma, e subscrevemos os webhooks.
+          Aqui cada perfil é uma <b>Página do Facebook + o Instagram ligado a ela</b>: é o caminho
+          (<i>Instagram API with Facebook Login</i>) em que o Replyzo está construído, e o token da Página
+          nunca expira. A Meta também tem caminhos <b>sem Página</b> (<i>Instagram Login</i> e
+          <i>Unified Login</i>), que o Replyzo ainda não usa. Descobrimos as Páginas que o token alcança,
+          o Instagram de cada uma, e subscrevemos os webhooks.
         </div>
       </div>
       <button class="btn btn-primary" id="add-conta">Ligar perfil</button>
