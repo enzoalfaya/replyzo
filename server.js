@@ -50,6 +50,9 @@ import {
   usoMeta,
   contaDoEnv,
   completarConta,
+  igAuthUrl,
+  igTrocarCodigo,
+  renovarTokensIg,
 } from "./lib/social.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -468,6 +471,95 @@ app.post("/api/accounts/:id/refresh", requireDash, async (req, res) => {
 // Remover um perfil. Por omissao corta a ligacao e guarda o historico (as
 // vendas que ja aconteceram continuam a contar, com o nome do perfil).
 // Com ?purge=1 apaga tambem as regras e os eventos — irreversivel.
+// -----------------------------------------------------------------------------
+//  Ligar um Instagram SEM Pagina do Facebook (Business Login for Instagram).
+//  Precisa de INSTAGRAM_APP_ID e INSTAGRAM_APP_SECRET no ambiente — sao
+//  DIFERENTES do id/segredo da app de Facebook, e tiram-se do painel da Meta
+//  em Instagram > API setup with Instagram login > Business login settings.
+// -----------------------------------------------------------------------------
+const IG_APP_ID = process.env.INSTAGRAM_APP_ID || "";
+const IG_APP_SECRET = process.env.INSTAGRAM_APP_SECRET || "";
+const urlPublica = () =>
+  (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
+const IG_REDIRECT = () => `${urlPublica()}/connect/instagram/callback`;
+
+// Estados pendentes do OAuth (anti-CSRF). Vivem pouco e so em memoria.
+const ESTADOS_IG = new Map();
+function novoEstado() {
+  const st = crypto.randomBytes(16).toString("hex");
+  ESTADOS_IG.set(st, Date.now());
+  // Limpeza preguicosa: fora os que ja passaram de 15 minutos.
+  for (const [k, t] of ESTADOS_IG) if (Date.now() - t > 15 * 60 * 1000) ESTADOS_IG.delete(k);
+  return st;
+}
+
+// O painel pergunta se isto esta configurado (para mostrar ou nao o botao).
+app.get("/api/instagram/status", requireDash, (_req, res) => {
+  res.json({
+    ok: true,
+    configurado: Boolean(IG_APP_ID && IG_APP_SECRET),
+    redirect_uri: IG_REDIRECT(),
+  });
+});
+
+// Começa a autorizacao: devolve o link para onde a pessoa deve ir.
+app.post("/api/instagram/connect", requireDash, (_req, res) => {
+  if (!IG_APP_ID || !IG_APP_SECRET) {
+    return res.status(400).json({
+      ok: false,
+      error: "Falta INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET no servidor.",
+    });
+  }
+  const url = igAuthUrl({ appId: IG_APP_ID, redirectUri: IG_REDIRECT(), state: novoEstado() });
+  res.json({ ok: true, url });
+});
+
+// Retorno do Instagram. Nao exige a senha do painel (quem volta e o browser
+// da pessoa, vindo do Instagram), por isso a protecao e o `state`.
+app.get("/connect/instagram/callback", async (req, res) => {
+  const pagina = (titulo, corpo) =>
+    `<!doctype html><meta charset="utf-8"><title>${titulo}</title>
+     <body style="font-family:system-ui;max-width:34rem;margin:12vh auto;padding:0 1.5rem;line-height:1.6">
+     <h2>${titulo}</h2>${corpo}
+     <p><a href="/dashboard">Voltar ao painel</a></p></body>`;
+
+  if (req.query.error) {
+    return res
+      .status(400)
+      .send(pagina("Autorização cancelada", `<p>${String(req.query.error_description || req.query.error)}</p>`));
+  }
+  const st = String(req.query.state || "");
+  if (!ESTADOS_IG.has(st)) {
+    return res.status(400).send(pagina("Pedido inválido ou expirado", "<p>Tenta ligar o perfil outra vez.</p>"));
+  }
+  ESTADOS_IG.delete(st);
+
+  const r = await igTrocarCodigo({
+    appId: IG_APP_ID,
+    appSecret: IG_APP_SECRET,
+    redirectUri: IG_REDIRECT(),
+    code: String(req.query.code || ""),
+  });
+  if (!r.ok) return res.status(400).send(pagina("Não deu para ligar", `<p>${r.error}</p>`));
+
+  const id = upsertAccount({
+    nome: r.username ? "@" + r.username : "Instagram",
+    page_token: r.token,
+    ig_user_id: r.igUserId,
+    ig_username: r.username,
+    kind: "ig",
+    token_expires: r.expiresAt,
+  });
+  if (!id) return res.status(500).send(pagina("Não deu para guardar", "<p>Tenta outra vez.</p>"));
+  console.log(`  [ig-login] perfil ligado: @${r.username} (${r.igUserId})`);
+  res.send(
+    pagina(
+      "Instagram ligado ✅",
+      `<p><b>@${r.username}</b> está ligado e já responde a comentários. Não foi precisa nenhuma Página do Facebook.</p>`
+    )
+  );
+});
+
 app.delete("/api/accounts/:id", requireDash, (req, res) => {
   const apagarHistorico = String(req.query.purge || "") === "1";
   const antes = accountCounts(req.params.id);
@@ -600,6 +692,14 @@ app.listen(PORT, () => {
       }
     }
   };
+  // Renovacao dos tokens de 60 dias (perfis ligados pelo Instagram). Corre no
+  // arranque e depois uma vez por dia; renova com 15 dias de antecedencia,
+  // por isso ha muitas tentativas antes de um token chegar a morrer.
+  const renovar = () =>
+    renovarTokensIg().catch((e) => console.error("  [ig-token]", e.message));
+  renovar();
+  setInterval(renovar, 24 * 3600 * 1000);
+
   console.log(`  [ig] sondagem de comentarios a cada ${cada}s`);
   sondar();
   setInterval(sondar, cada * 1000);

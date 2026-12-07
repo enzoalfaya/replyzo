@@ -153,6 +153,19 @@ async function onMainClick(e) {
     return;
   }
 
+  // Ligar só o Instagram (sem Página): abre a autorização da Meta.
+  const ligaIg = e.target.closest("#liga-ig");
+  if (ligaIg) {
+    const hint = document.getElementById("ig-hint");
+    ligaIg.disabled = true;
+    hint.textContent = "A preparar a autorização…";
+    const r = await api("/api/instagram/connect", { method: "POST" });
+    ligaIg.disabled = false;
+    if (r && r.ok && r.url) { hint.textContent = ""; window.location.href = r.url; }
+    else hint.textContent = (r && r.error) || "Não deu para começar a autorização.";
+    return;
+  }
+
   // Ligar uma conta nova a partir do token da Página.
   const addC = e.target.closest("#add-conta");
   if (addC) {
@@ -721,8 +734,19 @@ function contasHtml() {
     ${ligadas.map(linha).join("") || '<div class="conn-help" style="padding:16px 18px">Ainda não há perfis ligados.</div>'}
     ${removidas.length ? removidas.map(linhaRemovida).join("") : ""}
     <div style="padding:16px 18px;border-top:1px solid var(--line)">
+      <div class="liga-op">
+        <div>
+          <b>Ligar só o Instagram</b>
+          <small>Sem Página do Facebook. Autorizas com a conta de Instagram e pronto.</small>
+        </div>
+        <button class="btn btn-primary" id="liga-ig">Ligar Instagram</button>
+      </div>
+      <div class="hint" id="ig-hint" style="margin:-4px 0 16px"></div>
+    </div>
+
+    <div style="padding:16px 18px;border-top:1px solid var(--line)">
       <div class="field" style="margin-bottom:8px">
-        <label for="nova-conta">Ligar outro perfil (Facebook + Instagram)</label>
+        <label for="nova-conta">Ou ligar um perfil com Página do Facebook</label>
         <input type="text" id="nova-conta" placeholder="Cola aqui um token da Meta (da Página, do teu utilizador ou do Usuário do Sistema)" autocomplete="off" />
         <div class="hint">
           Aqui cada perfil é uma <b>Página do Facebook + o Instagram ligado a ela</b>: é o caminho
