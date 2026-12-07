@@ -77,28 +77,10 @@ async function load() {
     if (!res.ok) throw new Error();
     data = await res.json();
     renderSidebarDots();
-    renderContas();
     renderView();
   } catch {
     mainView.innerHTML = `<div class="card"><div class="empty"><h3>Não foi possível carregar</h3><p>Verifica a ligação e tenta de novo.</p><button class="btn btn-ghost" onclick="location.reload()">Recarregar</button></div></div>`;
   }
-}
-
-/**
- * Seletor de contas. Com uma só conta fica escondido — não vale a pena
- * mostrar uma escolha que não existe.
- */
-function renderContas() {
-  const sel = document.getElementById("conta-sel");
-  const contas = data.accounts || [];
-  sel.hidden = contas.length < 2;
-  if (sel.hidden) return;
-  const nome = (c) => c.nome || (c.ig_username ? "@" + c.ig_username : c.page_id);
-  sel.innerHTML =
-    `<option value="0"${contaId ? "" : " selected"}>Todas as contas</option>` +
-    contas
-      .map((c) => `<option value="${c.id}"${c.id === contaId ? " selected" : ""}>${escapeHtml(nome(c))}</option>`)
-      .join("");
 }
 
 function renderSidebarDots() {
@@ -117,11 +99,6 @@ function bindChrome() {
   document.getElementById("t-follow").addEventListener("change", sincFollow);
   document.getElementById("ed-conta").addEventListener("change", () => {
     loadMedia(editorForm.platform.value, "");
-  });
-  document.getElementById("conta-sel").addEventListener("change", (e) => {
-    contaId = Number(e.target.value) || 0;
-    sessionStorage.setItem("rz_conta", String(contaId));
-    load();
   });
   document.getElementById("new-rule").addEventListener("click", () => openEditor(null));
   bindEditor();
@@ -245,6 +222,15 @@ async function onMainClick(e) {
     return;
   }
 
+  // Trocar de perfil pela barra de abas.
+  const aba = e.target.closest("button[data-conta-aba]");
+  if (aba) {
+    contaId = Number(aba.dataset.contaAba) || 0;
+    sessionStorage.setItem("rz_conta", String(contaId));
+    load();
+    return;
+  }
+
   // Período das métricas (hoje / 7 dias / 30 dias / sempre).
   const per = e.target.closest("button[data-period]");
   if (per) { periodo = Number(per.dataset.period); load(); return; }
@@ -285,6 +271,66 @@ function kpisHtml() {
     <div class="kpi"><div class="k">DMs enviadas</div><div class="v">${fmtInt.format(s.dms || 0)}</div><div class="d">${fmtInt.format(s.clicked || 0)} abriram o link</div></div>
     <div class="kpi"><div class="k">💰 Vendas</div><div class="v">${fmtInt.format(s.purchases || 0)}</div><div class="d">${s.purchases ? fmtEur.format((s.revenue || 0) / 100) + " atribuídos" : "dos comentários"}</div></div>
   </div>`;
+}
+
+/**
+ * Visão geral com vários perfis: um cartão por perfil, lado a lado. Sem isto
+ * o painel dava um total único e não se percebia qual perfil está a vender.
+ */
+function porPerfilHtml() {
+  if (!vendoTodos()) return "";
+  const porConta = data.porConta || {};
+  const ligados = (data.accounts || []).filter((c) => !c.removed);
+  const cartao = (c) => {
+    const st = porConta[c.id] || {};
+    const taxa = st.withLink && st.clicked ? Math.round((st.clicked / st.withLink) * 100) : null;
+    const linha = (k, v, extra = "") =>
+      `<div class="pp-linha"><span>${k}</span><b>${v}</b>${extra}</div>`;
+    return `<div class="card pp-card">
+      <div class="pp-head">
+        <div class="pp-nome">${escapeHtml(c.nome || c.page_id)}</div>
+        <button class="btn btn-ghost pp-ver" data-conta-aba="${c.id}">Ver só este</button>
+      </div>
+      <div class="pp-big">${fmtInt.format(st.total || 0)}<small>comentários tratados</small></div>
+      ${linha("Respostas públicas", fmtInt.format(st.publics || 0))}
+      ${linha("DMs enviadas", fmtInt.format(st.dms || 0))}
+      ${st.heldFollow ? linha("Pediram mas não seguem", fmtInt.format(st.heldFollow)) : ""}
+      ${linha("Abriram o link", fmtInt.format(st.clicked || 0), taxa != null ? `<em>${taxa}%</em>` : "")}
+      ${linha("Vendas", fmtInt.format(st.purchases || 0), st.revenue ? `<em>${fmtEur.format(st.revenue / 100)}</em>` : "")}
+      ${st.errors ? linha("Erros", fmtInt.format(st.errors)) : ""}
+    </div>`;
+  };
+  return `<div class="pp-grid section-gap">${ligados.map(cartao).join("")}</div>`;
+}
+
+// ---- Barra de perfis -------------------------------------------------------
+/**
+ * Separador de perfis no topo das vistas. Com um só perfil não aparece (não
+ * há nada para separar); com vários, é o que diz de quem são os números que
+ * estás a ver.
+ */
+function perfisBarHtml() {
+  const ligados = (data.accounts || []).filter((c) => !c.removed);
+  if (ligados.length < 2) return "";
+  const nome = (c) => c.nome || (c.ig_username ? "@" + c.ig_username : c.page_id);
+  const aba = (id, texto) =>
+    `<button type="button" data-conta-aba="${id}" class="${Number(id) === contaId ? "is-on" : ""}">${texto}</button>`;
+  return `<div class="perfis-bar">
+    ${aba(0, "Todos os perfis")}
+    ${ligados.map((c) => aba(c.id, escapeHtml(nome(c)))).join("")}
+  </div>`;
+}
+
+/** Nome curto de um perfil (para cabeçalhos de grupo). */
+function nomeConta(id) {
+  const c = (data.accounts || []).find((x) => x.id === Number(id));
+  if (!c) return "Perfil removido";
+  return c.nome || (c.ig_username ? "@" + c.ig_username : c.page_id);
+}
+
+/** Estamos a ver tudo junto, com mais do que um perfil ligado? */
+function vendoTodos() {
+  return !contaId && (data.accounts || []).filter((c) => !c.removed).length > 1;
 }
 
 // ---- Período das métricas ----------------------------------------------------
@@ -469,7 +515,9 @@ function renderOverview() {
   const recent = (data.events || []).slice(0, 6);
   mainView.innerHTML = `
     ${setupNoticeHtml()}
+    ${perfisBarHtml()}
     ${periodoHtml()}
+    ${porPerfilHtml()}
     ${kpisHtml()}
     ${platformsHtml()}
     ${chartHtml()}
@@ -482,16 +530,46 @@ function renderOverview() {
 
 function renderAutomations() {
   const rules = data.rules || [];
+  const vazio = `
+    <div class="empty">
+      <div class="big">⚡</div>
+      <h3>Ainda não tens automações</h3>
+      <p>Escolhe uma palavra-chave e o que responder quando alguém a comentar numa publicação tua.</p>
+      <button class="btn btn-primary" data-go-new>Criar a primeira</button>
+    </div>`;
+
+  // A ver tudo junto: uma secção por perfil, para não se misturarem.
+  if (vendoTodos() && rules.length) {
+    const grupos = new Map();
+    for (const r of rules) {
+      const k = Number(r.account_id) || 0;
+      if (!grupos.has(k)) grupos.set(k, []);
+      grupos.get(k).push(r);
+    }
+    ocultarChipConta = true;
+    mainView.innerHTML =
+      perfisBarHtml() +
+      [...grupos.entries()]
+        .map(
+          ([id, rs]) => `<div class="card section-gap">
+            <div class="card-head">
+              <h2>${escapeHtml(nomeConta(id))}</h2>
+              <div class="spacer"></div>
+              <div class="sub">${fmtInt.format(rs.length)} automações</div>
+            </div>
+            ${rs.map(ruleRowHtml).join("")}
+          </div>`
+        )
+        .join("");
+    ocultarChipConta = false;
+    return;
+  }
+
   mainView.innerHTML = `
+    ${perfisBarHtml()}
     <div class="card">
       <div class="card-head"><h2>As tuas automações</h2><div class="spacer"></div><div class="sub">${fmtInt.format(rules.length)} no total</div></div>
-      ${rules.length ? rules.map(ruleRowHtml).join("") : `
-        <div class="empty">
-          <div class="big">⚡</div>
-          <h3>Ainda não tens automações</h3>
-          <p>Escolhe uma palavra-chave e o que responder quando alguém a comentar numa publicação tua.</p>
-          <button class="btn btn-primary" data-go-new>Criar a primeira</button>
-        </div>`}
+      ${rules.length ? rules.map(ruleRowHtml).join("") : vazio}
     </div>`;
 }
 
@@ -505,9 +583,11 @@ function kwVariants(keyword) {
  * mais do que um — aí é preciso saber de quem é cada linha. Filtrado por um
  * perfil, a etiqueta seria repetida em todas as linhas.
  */
+let ocultarChipConta = false; // dentro de secções já tituladas pelo perfil
+
 function contaChip(accountId) {
   const contas = data.accounts || [];
-  if (contaId || contas.length < 2) return "";
+  if (ocultarChipConta || contaId || contas.length < 2) return "";
   const c = contas.find((x) => x.id === Number(accountId));
   if (!c) return `<span class="conta-chip orfa">perfil removido</span>`;
   const nome = c.nome || (c.ig_username ? "@" + c.ig_username : c.page_id);
@@ -545,6 +625,7 @@ function ruleRowHtml(r) {
 function renderActivity() {
   const events = data.events || [];
   mainView.innerHTML = `
+    ${perfisBarHtml()}
     <div class="card">
       <div class="card-head"><h2>Comentários tratados</h2><div class="spacer"></div><div class="sub">${fmtInt.format(events.length)} mais recentes</div></div>
       ${events.length ? events.map(actRowHtml).join("") : emptyActivityHtml()}
@@ -656,25 +737,7 @@ function contasHtml() {
 }
 
 function renderConnections() {
-  const card = (p, name, on, helpOn, helpOff) => `
-    <div class="card conn-card">
-      <div class="conn-top">
-        ${pbadge(p)}
-        <div>
-          <div class="conn-name">${name}</div>
-          <div class="conn-state ${on ? "on" : "off"}">${on ? "● Ligado" : "● Por configurar"}</div>
-        </div>
-      </div>
-      <div class="conn-help">${on ? helpOn : helpOff}</div>
-    </div>`;
-  mainView.innerHTML = `${contasHtml()}<div class="conn-grid">
-    ${card("ig", "Instagram", data.igConfigured,
-      "A responder a comentários e a enviar DMs. Se trocares o token na Meta, atualiza o <code>.env</code> e reinicia.",
-      "Preenche <code>IG_USER_ID</code> e <code>IG_ACCESS_TOKEN</code> no <code>.env</code> e reinicia o servidor. Os passos completos estão no README (secção «Setup na Meta»).")}
-    ${card("fb", "Facebook", data.fbConfigured,
-      "A responder a comentários da Página.",
-      "Preenche <code>PAGE_ID</code> e <code>PAGE_ACCESS_TOKEN</code> no <code>.env</code> e reinicia o servidor. Os passos completos estão no README (secção «Setup na Meta»).")}
-  </div>
+  mainView.innerHTML = `${contasHtml()}
   <div class="card" style="margin-top:14px">
     <div class="card-head"><h2>Webhook</h2></div>
     <div class="conn-help" style="padding:16px 18px">

@@ -21,6 +21,7 @@ import {
   deleteRule,
   listAutomationEvents,
   automationStats,
+  statsPorConta,
   recordLinkClick,
   recordFunnelStep,
   getEventByToken,
@@ -217,6 +218,8 @@ app.get("/api/automation", requireDash, (req, res) => {
     rules: listRules({ accountId }),
     events: listAutomationEvents({ limit: 100, accountId }),
     stats: automationStats({ since: Number(req.query.since) || 0, accountId }),
+    // Numeros de cada perfil — so precisos quando se esta a ver tudo junto.
+    porConta: accountId ? null : statsPorConta({ since: Number(req.query.since) || 0 }),
   });
 });
 
@@ -569,9 +572,24 @@ app.listen(PORT, () => {
   //  tudo ao mesmo tempo).
   // -------------------------------------------------------------------------
   const cada = Math.max(20, Number(process.env.IG_POLL_SECONDS) || 60);
+  // De quando a quando voltamos a perguntar a Meta se algum perfil ganhou um
+  // Instagram. Sem isto, um perfil sem IG ficava saltado para sempre e nunca
+  // percebia que o Instagram tinha voltado a ser ligado a Pagina.
+  let tick = 0;
+  const RECHECAR_IG_A_CADA = Math.max(1, Math.round(600 / cada)); // ~10 min
+
   const sondar = async () => {
+    tick++;
     for (const acc of listAccounts({ activeOnly: true })) {
-      if (!igConfigured(acc)) continue;
+      if (!igConfigured(acc)) {
+        if (acc.page_token && tick % RECHECAR_IG_A_CADA === 1) {
+          await completarConta(acc).catch(() => {});
+          if (igConfigured(acc)) {
+            console.log(`  [ig] ${acc.nome || acc.page_id}: Instagram ligado — a retomar.`);
+          }
+        }
+        if (!igConfigured(acc)) continue;
+      }
       try {
         const r = await pollInstagramComments(acc);
         const quem = acc.nome || acc.page_id;
