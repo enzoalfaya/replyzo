@@ -370,7 +370,13 @@ app.post("/api/backfill", requireDash, async (req, res) => {
 //  Contas ligadas (varios perfis no mesmo painel).
 // -----------------------------------------------------------------------------
 app.get("/api/accounts", requireDash, (_req, res) => {
-  res.json({ ok: true, accounts: listAccounts() });
+  // O token nunca sai daqui: o painel so precisa de saber se existe. Um token
+  // de Pagina nao expira, logo nao ha razao para o por num ecra ou num log.
+  const accounts = listAccounts().map(({ page_token, ...resto }) => ({
+    ...resto,
+    tem_token: Boolean(page_token),
+  }));
+  res.json({ ok: true, accounts });
 });
 
 // Adiciona (ou atualiza) uma conta a partir de um token de Pagina. Confirmamos
